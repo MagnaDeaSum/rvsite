@@ -1,0 +1,19 @@
+#!/bin/sh
+# lld32 -- portable 32-bit linker driver for cross-building src32/.
+# Uses Rust's bundled rust-lld (GNU flavor) plus the CRT/libc found in
+# RVSITE_CROSS (default: <workspace>/cross) and the stubs in this directory.
+# Override RVSITE_RUST_LLD, RVSITE_CROSS or RVSITE_SYS32 as needed.
+L=${RVSITE_SYS32:-$(cd "$(dirname "$0")" && pwd)}
+C=${RVSITE_CROSS:-$(cd "$L/../../cross" 2>/dev/null && pwd || echo "$L/../../cross")}
+LLD=${RVSITE_RUST_LLD:-}
+if [ -z "$LLD" ]; then
+    if command -v rustc >/dev/null 2>&1; then
+        S=$(rustc --print sysroot 2>/dev/null)
+        [ -n "$S" ] && LLD="$S/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+    fi
+fi
+[ -x "$LLD" ] || LLD=$(command -v rust-lld || true)
+[ -x "$LLD" ] || { echo "lld32: rust-lld not found (set RVSITE_RUST_LLD)" >&2; exit 1; }
+exec "$LLD" -flavor gnu "$L/Scrt1.o" "$L/crti.o" \
+    -L"$L" -L"$C/lib32" -L"$C/usr/lib32" \
+    "$@" "$L/crtn.o" -dynamic-linker /lib/ld-linux.so.2

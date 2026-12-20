@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rvsite - Live Dynamic Analysis</title>
+<style>
+:root{--bg:#0e1116;--card:#171c24;--line:#2a3240;--fg:#e6edf3;--dim:#8b98a8;--acc:#4ea1ff;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+header{padding:12px 18px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+button,.btn{background:var(--acc);color:#04121f;border:0;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer;font-size:13px;text-decoration:none}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--line)}
+.bar{padding:10px 18px;color:var(--dim);border-bottom:1px dashed var(--line);font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.k{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em}.v{font-size:18px;font-weight:700;margin-top:3px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:0 18px 12px}
+nav button{background:var(--card);color:var(--dim);border:1px solid var(--line);font-weight:400}
+nav button.on{color:var(--fg);border-color:var(--acc);background:#1b2838}
+section.pane{display:none;margin:0 18px 30px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto}
+section.pane.on{display:block}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:5px 7px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500;position:sticky;top:0;background:var(--card)}
+td.mono,pre,.hex{font-family:ui-monospace,Menlo,Consolas,monospace}
+.muted{color:var(--dim)}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.tag{display:inline-block;background:#20304a;color:var(--acc);border-radius:6px;padding:1px 7px;margin:2px;font-size:11px}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px;color:#b8d4f0;max-height:420px;overflow:auto}
+input[type=text]{width:100%;padding:8px 10px;background:#0c1016;border:1px solid var(--line);color:var(--fg);border-radius:8px;margin-bottom:8px}
+#live{font-size:11px;color:var(--dim)}
+</style>
+</head>
+<body>
+<header>
+  <h1>rvsite &middot; Live Dynamic Analysis</h1>
+  <span id="live">connecting...</span>
+  <button class="ghost" id="pause">Pause</button>
+  <a class="btn" href="/api/pcap" download="rvsite-capture.pcap">Download pcap</a>
+  <a class="btn ghost" href="/api/report" target="_blank">Text report</a>
+  <button class="ghost" id="clear">Clear view</button>
+</header>
+<div class="bar">
+  Attach from the command line while this page is open:
+  <b>rvsite --capture -- /path/to/program [args]</b> &nbsp;|&nbsp;
+  <b>rvsite --capture-pid &lt;PID&gt;</b> &nbsp;|&nbsp;
+  <b>rvsite --debug -- /path/to/program</b> &nbsp;|&nbsp;
+  <b>rvsite --dyn-report --link-static /path/to/binary</b> &nbsp;|&nbsp;
+  <b>rvsite --explain -- /path/to/program</b>
+  <br>Graphical targets work the same way: the tracer follows forks/clones/exec and the companion HTTP(S) proxy is passed to the target automatically. Events are tagged by runtime domain (network / hardware / I/O / ...).
+</div>
+
+<div class="cards" id="cards">
+  <div class="card"><div class="k">Status</div><div class="v" id="c_status">-</div></div>
+  <div class="card"><div class="k">Events</div><div class="v" id="c_events">0</div></div>
+  <div class="card"><div class="k">Packets</div><div class="v" id="c_packets">0</div></div>
+  <div class="card"><div class="k">API hits</div><div class="v" id="c_apis">0</div></div>
+  <div class="card"><div class="k">Modules</div><div class="v" id="c_modules">0</div></div>
+  <div class="card"><div class="k">Captures</div><div class="v" id="c_captures">0</div></div>
+</div>
+
+<nav>
+  <button data-p="packets" class="on">Packets</button>
+  <button data-p="apis">API hits</button>
+  <button data-p="deps">Modules / files</button>
+  <button data-p="flows">HTTP / TLS</button>
+  <button data-p="domains">Runtime domains</button>
+  <button data-p="corr">Static vs dynamic</button>
+  <button data-p="raw">Event stream</button>
+  <button data-p="help">Help</button>
+</nav>
+
+<section class="pane on" id="p_packets"><input type="text" id="qp" placeholder="Filter protocol, endpoint or info"><div id="packets"></div></section>
+<section class="pane" id="p_apis"><input type="text" id="qa" placeholder="Filter API name"><div id="apis"></div></section>
+<section class="pane" id="p_deps"><div id="deps"></div></section>
+<section class="pane" id="p_flows"><div id="flows"></div></section>
+<section class="pane" id="p_domains"><div id="domains"></div></section>
+<section class="pane" id="p_corr"><div id="corr"></div></section>
+<section class="pane" id="p_raw"><pre id="raw"></pre></section>
+<section class="pane" id="p_help"><pre id="help"></pre></section>
+
+<script>
+var EV=[],LAST=0,PAUSE=false,META='';
+function $(x){return document.getElementById(x)}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function fmt(t,base){var d=Math.max(0,t-base);return (d/1000).toFixed(3)}
+function base(){return EV.length?EV[0].t:0}
+function table(cols,rows){
+  if(!rows.length)return '<div class="muted">No data yet.</div>';
+  return '<table><tr>'+cols.map(function(c){return '<th>'+esc(c)+'</th>'}).join('')+'</tr>'+
+    rows.map(function(r){return '<tr>'+r.map(function(c){return '<td class="mono">'+esc(c)+'</td>'}).join('')+'</tr>'}).join('')+'</table>';
+}
+function render(){
+  var b=base(),pk=EV.filter(function(e){return e.k=='packet'}),
+      ap=EV.filter(function(e){return e.k=='api'}),
+      md=EV.filter(function(e){return e.k=='module'}),
+      fl=EV.filter(function(e){return e.k=='file'}),
+      ht=EV.filter(function(e){return e.k=='http'||e.k=='tls'||e.k=='status'||e.k=='breakpoint'});
+  var q=$('qp').value.toLowerCase();
+  $('packets').innerHTML='<div class="muted">'+pk.length+' captured packets (Wireshark-style dissection)</div>'+
+    table(['#','Time','Source','Destination','Protocol','Bytes','Info'],
+      pk.filter(function(e){return !q||(e.src+e.dst+e.name+e.detail).toLowerCase().indexOf(q)>=0})
+        .slice(-400).reverse().map(function(e){return [e.seq,fmt(e.t,b),e.src,e.dst,e.name,e.bytes,e.detail]}));
+  var qa=$('qa').value.toLowerCase(),counts={};
+  ap.forEach(function(e){counts[e.name]=(counts[e.name]||0)+1});
+  $('apis').innerHTML='<div class="muted">'+ap.length+' intercepted calls, '+Object.keys(counts).length+' distinct APIs</div>'+
+    table(['API','Hits','Last detail'],Object.keys(counts).sort(function(x,y){return counts[y]-counts[x]})
+      .filter(function(k){return !qa||k.toLowerCase().indexOf(qa)>=0}).map(function(k){
+        var last=ap.filter(function(e){return e.name==k}).pop();
+        return [k,counts[k],last?last.detail:'']}));
+  $('deps').innerHTML='<b>Loaded modules</b>'+table(['#','Time','PID','Module'],
+      md.slice(-400).reverse().map(function(e){return [e.seq,fmt(e.t,b),e.pid,e.src||e.detail]}))+
+    '<p><b>Opened files / dependent resources</b></p>'+table(['#','Time','PID','Path'],
+      fl.slice(-400).reverse().map(function(e){return [e.seq,fmt(e.t,b),e.pid,e.src||e.detail]}));
+  $('flows').innerHTML='<div class="muted">HTTP requests, CONNECT/SNI metadata, debugger and capture status</div>'+
+    table(['#','Time','Kind','PID','Name','Detail'],ht.slice(-400).reverse().map(function(e){
+      return [e.seq,fmt(e.t,b),e.k,e.pid,e.name,e.detail]}));
+  var dc={};EV.forEach(function(e){var t=e.tag||'untagged';dc[t]=(dc[t]||0)+1});
+  var dev=EV.filter(function(e){return (e.k=='file'||e.k=='module')&&(e.tag=='hardware'||e.tag=='system')})
+    .map(function(e){return e.src||e.detail}).filter(function(v,i,a){return a.indexOf(v)===i}).slice(0,40);
+  $('domains').innerHTML='<div class="muted">Which part of the machine each event came from: network sockets, hardware/device calls, I/O, files, memory, processes, IPC, events, signals, scheduling</div>'+
+    table(['Domain','Events','Example names'],Object.keys(dc).sort(function(x,y){return dc[y]-dc[x]})
+      .map(function(k){var names=EV.filter(function(e){return (e.tag||'untagged')==k})
+        .map(function(e){return e.name}).filter(function(v,i,a){return a.indexOf(v)===i}).slice(0,8);
+        return [k,dc[k],names.join(', ')]}))+
+    (dev.length?'<p><b>Device / sysfs / procfs paths</b></p>'+
+      table(['Path'],dev.map(function(p){return [p]})):'');
+  $('corr').innerHTML=correlation(pk,ap,md);
+  $('raw').textContent=EV.slice(-500).map(function(e){
+    return e.seq+' t='+fmt(e.t,b)+' ['+e.k+'] pid='+e.pid+' '+e.name+' | '+e.detail+
+      (e.payload?' | '+e.payload.slice(0,96):'')}).join('\n');
+  $('c_events').textContent=EV.length;$('c_packets').textContent=pk.length;
+  $('c_apis').textContent=ap.length;$('c_modules').textContent=md.length;
+}
+function correlation(pk,ap,md){
+  var lines=META.split('\n').filter(function(l){return /^profile=|^format=|^arch=|^static-api=|^static-dep=|^api=|^dep=/.test(l)});
+  var stat={apis:[],deps:[]};
+  lines.forEach(function(l){
+    if(l.indexOf('profile=')===0)return;
+    var v=l.slice(l.indexOf('=')+1);
+    if(l.indexOf('static-api=')===0||l.indexOf('api=')===0)stat.apis.push(v);
+    if(l.indexOf('static-dep=')===0||l.indexOf('dep=')===0)stat.deps.push(v);
+  });
+  if(!lines.length)return '<div class="muted">No static profile linked. Run <b>rvsite --capture --link-static FILE -- CMD</b> or <b>rvsite --dyn-report --link-static FILE</b> to combine the -A API / dependency scan with runtime hits.</div>';
+  var hits={};ap.forEach(function(e){hits[e.name.toLowerCase()]=true});
+  var mods=md.map(function(e){return (e.src||'').split('/').pop()});
+  var aliases={openat:['createfilea','createfilew','open','fopen'],read:['readfile'],write:['writefile'],
+    connect:['connect','wsa_connect'],sendto:['sendto','wsasendto','send'],recvfrom:['recvfrom','wsarecvfrom','recv'],
+    socket:['socket','wsasocket'],execve:['createprocessa','createprocessw','shellexecutea']};
+  function hit(name){var n=name.toLowerCase().split('!').pop();if(hits[n])return true;
+    var a=aliases[n]||[];for(var i=0;i<a.length;i++)if(hits[a[i]])return true;return false}
+  function loaded(dep){var d=dep.toLowerCase();for(var i=0;i<mods.length;i++)if(mods[i].toLowerCase().indexOf(d)>=0)return true;return false}
+  var h='<p><b>Static -A profile:</b> '+stat.apis.length+' imported APIs, '+stat.deps.length+' dependent files; '+
+        '<b>runtime:</b> '+ap.length+' intercepted calls, '+md.length+' loaded modules</p>';
+  h+='<p><b>Imported APIs confirmed at runtime</b></p>'+table(['Static API','Status'],
+    stat.apis.map(function(a){return [a,hit(a)?'CONFIRMED':'not observed']}));
+  h+='<p><b>Static dependencies loaded at runtime</b></p>'+table(['Static dependency','Status'],
+    stat.deps.map(function(d){return [d,loaded(d)?'LOADED':'not observed']}));
+  var runtimeOnly=Object.keys(ap.reduce(function(m,e){(m[e.name]=1);return m},{}))
+    .filter(function(n){return !stat.apis.some(function(a){return a.toLowerCase().indexOf(n.toLowerCase())>=0})});
+  h+='<p><b>Runtime-only calls (Frida-style interception)</b></p><p>'+
+     (runtimeOnly.length?runtimeOnly.map(function(x){return '<span class="tag">'+esc(x)+'</span>'}).join(''):'<span class="muted">none</span>')+'</p>';
+  return h;
+}
+function poll(){
+  if(PAUSE)return;
+  fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+    $('c_status').innerHTML='<span class="ok">LIVE</span>';
+    $('c_captures').textContent=s.captures;
+    $('live').textContent='server pid='+s.pid+' | proxy 127.0.0.1:'+s.proxy+' | uptime '+(s.uptime_ms/1000).toFixed(0)+'s';
+    return fetch('/api/events?since='+LAST);
+  }).then(function(r){return r.json()}).then(function(a){
+    a.forEach(function(e){EV.push(e);if(e.seq>LAST)LAST=e.seq});
+    if(EV.length>20000)EV=EV.slice(-20000);
+    render();
+  }).catch(function(){$('c_status').innerHTML='<span class="bad">OFFLINE</span>'});
+  fetch('/api/profile').then(function(r){return r.text()}).then(function(t){META=t;render()}).catch(function(){});
+}
+$('pause').onclick=function(){PAUSE=!PAUSE;$('pause').textContent=PAUSE?'Resume':'Pause'};
+$('clear').onclick=function(){EV=[];LAST=0;render()};
+$('qp').oninput=render;$('qa').oninput=render;
+document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){
+  document.querySelectorAll('nav button').forEach(function(x){x.classList.remove('on')});
+  document.querySelectorAll('section.pane').forEach(function(x){x.classList.remove('on')});
+  b.classList.add('on');$('p_'+b.dataset.p).classList.add('on');
+}});
+$('help').textContent=[
+ 'rvsite live dynamic analysis (English only, no external dependencies)',
+ '',
+ 'Start the interface:      rvsite --gui [PORT]',
+ 'Capture a program:        rvsite --capture [--pcap out.pcap] [--link-static FILE] -- CMD [ARGS...]',
+ 'Attach to a process:      rvsite --capture-pid PID [--duration SEC]',
+ 'Interactive debugger:     rvsite --debug -- CMD     (commands: regs, px, bp, step, cont, maps, packets, apis, deps, quit)',
+ 'Combine with -A scan:     rvsite --dyn-report --link-static FILE [-o report.txt]',
+ 'Replay a capture:         rvsite --pcap-read FILE',
+ '',
+ 'Events: packet (dissected TCP/UDP/HTTP/DNS/TLS), api (syscall interception),',
+ 'module (loaded libraries), file (opened dependencies), http/tls (proxy flows),',
+ 'status (capture/debugger lifetime), breakpoint (debugger hits).',
+ '',
+ 'Graphical applications are supported: ptrace follows fork/vfork/clone/exec,',
+ 'and the companion HTTP(S) proxy is injected into the target environment.',
+ 'The pcap download is a valid libpcap file that Wireshark can open.'
+].join('\n');
+setInterval(poll,700);poll();
+</script>
+</body>
+</html>
